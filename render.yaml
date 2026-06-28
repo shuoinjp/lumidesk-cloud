@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: lumidesk-cloud
+    runtime: node
+    region: singapore
+    plan: free
+    buildCommand: npm install && npm run build && mkdir -p data
+    startCommand: npm start
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: JWT_SECRET
+        generateValue: true
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: DEEPSEEK_API_KEY
+        sync: false
