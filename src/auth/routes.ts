@@ -132,6 +132,87 @@ export async function authRoutes(app: FastifyInstance) {
     });
   });
 
+  // GET /v1/auth/google/start — 发起 Google OAuth，完成后重定向到 lumidesk://auth?token=xxx
+  app.get('/google/start', async (request, reply) => {
+    const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || '';
+    const GOOGLE_CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET || '';
+    const REDIRECT_URI = process.env.GOOGLE_REDIRECT_URI ||
+      (process.env.BACKEND_URL || 'https://lumidesk-cloud.onrender.com') + '/v1/auth/google/callback';
+
+    if (!GOOGLE_CLIENT_ID) {
+      return reply.code(503).send({ error: 'google_not_configured', message: 'Google OAuth 未配置' });
+    }
+
+    const params = new URLSearchParams({
+      client_id: GOOGLE_CLIENT_ID,
+      redirect_uri: REDIRECT_URI,
+      response_type: 'code',
+      scope: 'openid email profile',
+      access_type: 'offline',
+    });
+    return reply.redirect(`https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`);
+  });
+
+  // GET /v1/auth/google/callback — Google 授权码回调，换取 token 后重定向回 App
+  app.get('/google/callback', async (request, reply) => {
+    const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || '';
+    const GOOGLE_CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET || '';
+    const REDIRECT_URI = process.env.GOOGLE_REDIRECT_URI ||
+      (process.env.BACKEND_URL || 'https://lumidesk-cloud.onrender.com') + '/v1/auth/google/callback';
+
+    const query = request.query as any;
+    const code: string = query.code || '';
+    if (!code) {
+      return reply.redirect('lumidesk://auth?error=no_code');
+    }
+
+    try {
+      // 用授权码换取 access_token + id_token
+      const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          code,
+          client_id: GOOGLE_CLIENT_ID,
+          client_secret: GOOGLE_CLIENT_SECRET,
+          redirect_uri: REDIRECT_URI,
+          grant_type: 'authorization_code',
+        }).toString(),
+      });
+      const tokenData = await tokenRes.json() as any;
+      if (!tokenData.id_token) throw new Error('no id_token');
+
+      // 解码 id_token payload
+      const payloadBase64 = tokenData.id_token.split('.')[1];
+      const payload = JSON.parse(Buffer.from(payloadBase64, 'base64url').toString('utf-8'));
+      const googleUserId: string = payload.sub;
+      const email: string = payload.email;
+      if (!googleUserId || !email) throw new Error('missing fields');
+
+      // 查找或创建用户
+      const googleKey = `google:${googleUserId}`;
+      let user = stmts.findUserByAppleId.get(googleKey) as any;
+      if (!user) {
+        const existing = stmts.findUserByEmail.get(email) as any;
+        if (existing) {
+          stmts.updateLastSeen.run(existing.id);
+          user = existing;
+        } else {
+          const result = stmts.createUser.run(email, null, googleKey);
+          user = stmts.findUserById.get(result.lastInsertRowid as number);
+        }
+      } else {
+        stmts.updateLastSeen.run(user.id);
+      }
+
+      const appToken = signToken(user.id, user.email);
+      // 重定向回 App，ASWebAuthenticationSession 会捕获 lumidesk:// scheme
+      return reply.redirect(`lumidesk://auth?token=${encodeURIComponent(appToken)}`);
+    } catch (err: any) {
+      return reply.redirect(`lumidesk://auth?error=${encodeURIComponent(err.message || 'unknown')}`);
+    }
+  });
+
   // POST /v1/auth/google
   // 接收客户端通过浏览器 Google OAuth 回调后的 id_token
   // TODO: 生产环境应使用 google-auth-library 验证 id_token 签名
