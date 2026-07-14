@@ -45,6 +45,18 @@ db.exec(`
     created_at  TEXT DEFAULT (datetime('now')),
     expires_at  TEXT NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS app_store_subscriptions (
+    id                       INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id                  INTEGER NOT NULL REFERENCES users(id),
+    original_transaction_id  TEXT UNIQUE NOT NULL,
+    latest_transaction_id    TEXT UNIQUE NOT NULL,
+    product_id               TEXT NOT NULL,
+    environment              TEXT NOT NULL,
+    expires_at_ms            INTEGER,
+    revoked_at_ms            INTEGER,
+    updated_at               TEXT DEFAULT (datetime('now'))
+  );
 `);
 
 // ── 常用 prepared statements ─────────────────────────────────────────────────
@@ -71,6 +83,10 @@ export const stmts = {
   updateIsPro: db.prepare(
     `UPDATE users SET is_pro = ? WHERE id = ?`
   ),
+  deleteUsageForUser: db.prepare(`DELETE FROM usage WHERE user_id = ?`),
+  deleteSessionsForUser: db.prepare(`DELETE FROM sessions WHERE user_id = ?`),
+  deleteSubscriptionsForUser: db.prepare(`DELETE FROM app_store_subscriptions WHERE user_id = ?`),
+  deleteUserById: db.prepare(`DELETE FROM users WHERE id = ?`),
 
   // usage
   getTodayUsage: db.prepare(
@@ -92,7 +108,38 @@ export const stmts = {
   findSession: db.prepare(
     `SELECT * FROM sessions WHERE token_hash = ? AND expires_at > datetime('now')`
   ),
+
+  findSubscriptionByOriginalTransaction: db.prepare(
+    `SELECT * FROM app_store_subscriptions WHERE original_transaction_id = ?`
+  ),
+  upsertSubscription: db.prepare(`
+    INSERT INTO app_store_subscriptions (
+      user_id, original_transaction_id, latest_transaction_id, product_id,
+      environment, expires_at_ms, revoked_at_ms, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))
+    ON CONFLICT(original_transaction_id) DO UPDATE SET
+      latest_transaction_id = excluded.latest_transaction_id,
+      product_id = excluded.product_id,
+      environment = excluded.environment,
+      expires_at_ms = excluded.expires_at_ms,
+      revoked_at_ms = excluded.revoked_at_ms,
+      updated_at = datetime('now')
+  `),
 };
+
+export function deleteAccount(userId: number): void {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    stmts.deleteUsageForUser.run(userId);
+    stmts.deleteSessionsForUser.run(userId);
+    stmts.deleteSubscriptionsForUser.run(userId);
+    stmts.deleteUserById.run(userId);
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
 
 // ── 辅助函数 ─────────────────────────────────────────────────────────────────
 

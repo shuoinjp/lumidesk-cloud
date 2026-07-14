@@ -1,4 +1,4 @@
-# LumiDesk Cloud
+# SureOS Capture Cloud（LumiDesk 兼容服务）
 
 LumiDesk AI macOS app 的后端 API 服务。
 
@@ -41,12 +41,21 @@ npm start
 | POST   | /v1/chat                    | AI 对话代理           | 是   |
 | GET    | /v1/subscription/status     | 订阅状态              | 是   |
 | POST   | /v1/subscription/verify     | 验证 App Store 收据   | 是   |
+| DELETE | /v1/user/account            | 永久删除账户与关联数据 | 是   |
 | GET    | /health                     | 健康检查              | 否   |
 
 ## 每日配额
 
 - 免费用户：10 次/天
 - Pro 用户：200 次/天
+
+## 商业化安全约束
+
+- 生产环境必须配置至少 32 字符的 `JWT_SECRET`，否则服务拒绝启动。
+- Apple/Google 登录令牌必须经过发行方签名、audience、issuer 与过期时间验证。
+- Pro 只接受 StoreKit 2 的 `Transaction.jwsRepresentation`，由 Apple 官方 App Store Server Library 验签。
+- `APPLE_APP_ID` 必须填写 App Store Connect 中现有 LumiDesk AI 的数字 App ID，生产交易才会通过。
+- App 内账户删除调用 `DELETE /v1/user/account`，请求体为 `{ "confirmation": "DELETE" }`。
 
 ## 支持的 AI 提供商
 

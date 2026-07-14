@@ -11,6 +11,20 @@ services:
         value: production
       - key: JWT_SECRET
         generateValue: true
+      - key: APPLE_CLIENT_ID
+        value: com.zhoushuo.lumidesk
+      - key: APPLE_BUNDLE_ID
+        value: com.zhoushuo.lumidesk
+      - key: APPLE_APP_ID
+        value: "6785255017"
+      - key: APPLE_PRODUCT_IDS
+        value: com.zhoushuo.lumidesk.pro.monthly
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: GOOGLE_REDIRECT_URI
+        value: https://lumidesk-cloud.onrender.com/v1/auth/google/callback
       - key: OPENAI_API_KEY
         sync: false
       - key: ANTHROPIC_API_KEY

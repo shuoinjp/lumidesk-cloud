@@ -6,8 +6,11 @@ import { authRoutes } from './auth/routes';
 import { userRoutes } from './user/routes';
 import { chatRoutes } from './chat/routes';
 import { subscriptionRoutes } from './subscription/routes';
+import { jwtSecret } from './auth/security';
+import { legalRoutes } from './legal/pages';
 
 async function main() {
+  jwtSecret(); // Fail closed before binding a production port.
   const app = Fastify({
     logger: {
       level: process.env.LOG_LEVEL || 'info',
@@ -21,7 +24,7 @@ async function main() {
   // ── 插件 ──────────────────────────────────────────────────────────────────────
 
   await app.register(cors, {
-    origin: true,
+    origin: process.env.CORS_ORIGINS?.split(',').map((value) => value.trim()).filter(Boolean) || false,
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
   });
 
@@ -30,6 +33,8 @@ async function main() {
   app.get('/health', async () => {
     return { status: 'ok', timestamp: new Date().toISOString() };
   });
+
+  await app.register(legalRoutes);
 
   // ── API 路由（v1） ─────────────────────────────────────────────────────────────
 
@@ -42,9 +47,12 @@ async function main() {
 
   app.setErrorHandler((error, _request, reply) => {
     app.log.error(error);
-    reply.code(error.statusCode || 500).send({
+    const statusCode = error instanceof Error && 'statusCode' in error
+      ? Number((error as Error & { statusCode?: number }).statusCode) || 500
+      : 500;
+    reply.code(statusCode).send({
       error: 'internal_server_error',
-      message: error.message,
+      message: error instanceof Error ? error.message : 'Unexpected server error',
     });
   });
 

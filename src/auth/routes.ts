@@ -1,15 +1,12 @@
 import { FastifyInstance } from 'fastify';
-import bcrypt from 'bcrypt';
-import jwt from 'jsonwebtoken';
+import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import { stmts, getRemainingRequests } from '../db';
+import appleSigninAuth from 'apple-signin-auth';
+import { OAuth2Client } from 'google-auth-library';
+import { sha256Hex, signAccessToken, signOAuthState, verifyOAuthState } from './security';
 
 // ── 辅助：生成 JWT ────────────────────────────────────────────────────────────
-
-function signToken(userId: number, email: string): string {
-  const secret = process.env.JWT_SECRET || 'change-me-in-production';
-  return jwt.sign({ userId, email }, secret, { expiresIn: '30d' });
-}
 
 // ── Schema ────────────────────────────────────────────────────────────────────
 
@@ -25,6 +22,7 @@ const LoginSchema = z.object({
 
 const AppleSchema = z.object({
   identityToken: z.string().min(1),
+  nonce: z.string().min(16),
   email: z.string().email().optional(),
   fullName: z.string().optional(),
 });
@@ -50,7 +48,7 @@ export async function authRoutes(app: FastifyInstance) {
     const result = stmts.createUser.run(email, password_hash, null);
     const userId = result.lastInsertRowid as number;
 
-    const token = signToken(userId, email);
+    const token = signAccessToken(userId, email);
     const remaining = getRemainingRequests(userId, 0);
 
     return reply.code(201).send({
@@ -78,7 +76,7 @@ export async function authRoutes(app: FastifyInstance) {
     }
 
     stmts.updateLastSeen.run(user.id);
-    const token = signToken(user.id, user.email);
+    const token = signAccessToken(user.id, user.email);
     const remaining = getRemainingRequests(user.id, user.is_pro);
 
     return reply.send({
@@ -93,17 +91,16 @@ export async function authRoutes(app: FastifyInstance) {
     if (!parsed.success) {
       return reply.code(400).send({ error: 'validation_error', details: parsed.error.errors });
     }
-    const { identityToken, email, fullName } = parsed.data;
+    const { identityToken, email, nonce } = parsed.data;
 
-    // 简化处理：解码 JWT payload 中的 sub 字段作为 apple_user_id
-    // 生产环境应使用 Apple 公钥验证签名
     let appleUserId: string;
     try {
-      const payloadBase64 = identityToken.split('.')[1];
-      const payloadJson = Buffer.from(payloadBase64, 'base64').toString('utf-8');
-      const payload = JSON.parse(payloadJson);
+      const payload = await appleSigninAuth.verifyIdToken(identityToken, {
+        audience: process.env.APPLE_CLIENT_ID || 'com.zhoushuo.lumidesk',
+        issuer: 'https://appleid.apple.com',
+      });
       appleUserId = payload.sub;
-      if (!appleUserId) throw new Error('missing sub');
+      if (!appleUserId || payload.nonce !== sha256Hex(nonce)) throw new Error('invalid nonce');
     } catch {
       return reply.code(400).send({ error: 'invalid_identity_token', message: 'identityToken 无效' });
     }
@@ -123,7 +120,7 @@ export async function authRoutes(app: FastifyInstance) {
       stmts.updateLastSeen.run(user.id);
     }
 
-    const token = signToken(user.id, user.email);
+    const token = signAccessToken(user.id, user.email);
     const remaining = getRemainingRequests(user.id, user.is_pro);
 
     return reply.send({
@@ -149,6 +146,8 @@ export async function authRoutes(app: FastifyInstance) {
       response_type: 'code',
       scope: 'openid email profile',
       access_type: 'offline',
+      state: signOAuthState(),
+      prompt: 'select_account',
     });
     return reply.redirect(`https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`);
   });
@@ -162,11 +161,13 @@ export async function authRoutes(app: FastifyInstance) {
 
     const query = request.query as any;
     const code: string = query.code || '';
-    if (!code) {
-      return reply.redirect('lumidesk://auth?error=no_code');
+    const state: string = query.state || '';
+    if (!code || !state) {
+      return reply.redirect('lumidesk://auth?error=missing_code_or_state');
     }
 
     try {
+      verifyOAuthState(state);
       // 用授权码换取 access_token + id_token
       const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
         method: 'POST',
@@ -182,12 +183,15 @@ export async function authRoutes(app: FastifyInstance) {
       const tokenData = await tokenRes.json() as any;
       if (!tokenData.id_token) throw new Error('no id_token');
 
-      // 解码 id_token payload
-      const payloadBase64 = tokenData.id_token.split('.')[1];
-      const payload = JSON.parse(Buffer.from(payloadBase64, 'base64url').toString('utf-8'));
+      const ticket = await new OAuth2Client().verifyIdToken({
+        idToken: tokenData.id_token,
+        audience: GOOGLE_CLIENT_ID,
+      });
+      const payload = ticket.getPayload();
+      if (!payload) throw new Error('missing verified payload');
       const googleUserId: string = payload.sub;
-      const email: string = payload.email;
-      if (!googleUserId || !email) throw new Error('missing fields');
+      const email: string | undefined = payload.email;
+      if (!googleUserId || !email || payload.email_verified !== true) throw new Error('missing or unverified fields');
 
       // 查找或创建用户
       const googleKey = `google:${googleUserId}`;
@@ -205,7 +209,7 @@ export async function authRoutes(app: FastifyInstance) {
         stmts.updateLastSeen.run(user.id);
       }
 
-      const appToken = signToken(user.id, user.email);
+      const appToken = signAccessToken(user.id, user.email);
       // 重定向回 App，ASWebAuthenticationSession 会捕获 lumidesk:// scheme
       return reply.redirect(`lumidesk://auth?token=${encodeURIComponent(appToken)}`);
     } catch (err: any) {
@@ -215,7 +219,6 @@ export async function authRoutes(app: FastifyInstance) {
 
   // POST /v1/auth/google
   // 接收客户端通过浏览器 Google OAuth 回调后的 id_token
-  // TODO: 生产环境应使用 google-auth-library 验证 id_token 签名
   app.post('/google', async (request, reply) => {
     const body = request.body as any;
     const idToken: string = body?.idToken || '';
@@ -223,16 +226,19 @@ export async function authRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: 'missing_id_token', message: 'idToken 必填' });
     }
 
-    // 解码 id_token payload（不验证签名，仅用于开发/演示）
     let googleUserId: string;
     let email: string;
     try {
-      const payloadBase64 = idToken.split('.')[1];
-      const payloadJson = Buffer.from(payloadBase64, 'base64url').toString('utf-8');
-      const payload = JSON.parse(payloadJson);
+      const clientID = process.env.GOOGLE_CLIENT_ID;
+      if (!clientID) throw new Error('google not configured');
+      const ticket = await new OAuth2Client().verifyIdToken({ idToken, audience: clientID });
+      const payload = ticket.getPayload();
+      if (!payload) throw new Error('missing verified payload');
       googleUserId = payload.sub;
-      email = payload.email;
-      if (!googleUserId || !email) throw new Error('missing fields');
+      const verifiedEmail = payload.email;
+      if (!verifiedEmail) throw new Error('missing email');
+      email = verifiedEmail;
+      if (!googleUserId || !email || payload.email_verified !== true) throw new Error('missing or unverified fields');
     } catch {
       return reply.code(400).send({ error: 'invalid_id_token', message: 'idToken 无效' });
     }
@@ -255,7 +261,7 @@ export async function authRoutes(app: FastifyInstance) {
       stmts.updateLastSeen.run(user.id);
     }
 
-    const token = signToken(user.id, user.email);
+    const token = signAccessToken(user.id, user.email);
     const remaining = getRemainingRequests(user.id, user.is_pro);
 
     return reply.send({
@@ -264,4 +270,3 @@ export async function authRoutes(app: FastifyInstance) {
     });
   });
 }
-
