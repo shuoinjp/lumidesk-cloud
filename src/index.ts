@@ -28,6 +28,16 @@ async function main() {
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
   });
 
+  app.addHook('onSend', async (_request, reply) => {
+    reply
+      .header('Content-Security-Policy', "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; style-src 'unsafe-inline'")
+      .header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
+      .header('X-Content-Type-Options', 'nosniff')
+      .header('X-Frame-Options', 'DENY')
+      .header('Referrer-Policy', 'no-referrer')
+      .header('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  });
+
   // ── 健康检查 ──────────────────────────────────────────────────────────────────
 
   app.get('/health', async () => {
@@ -50,9 +60,10 @@ async function main() {
     const statusCode = error instanceof Error && 'statusCode' in error
       ? Number((error as Error & { statusCode?: number }).statusCode) || 500
       : 500;
+    const isServerError = statusCode >= 500;
     reply.code(statusCode).send({
-      error: 'internal_server_error',
-      message: error instanceof Error ? error.message : 'Unexpected server error',
+      error: isServerError ? 'internal_server_error' : 'request_error',
+      message: isServerError || !(error instanceof Error) ? 'Unexpected server error' : error.message,
     });
   });
 
