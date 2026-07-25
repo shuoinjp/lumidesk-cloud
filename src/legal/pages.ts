@@ -29,6 +29,14 @@ const updated: Record<Locale, string> = {
   'zh-Hans': '最后更新：2026年7月15日', 'zh-Hant': '最後更新：2026年7月15日',
 };
 
+const sureFollowPrivacy: Record<Locale, string> = {
+  en: '<h2>SureFollow</h2><p>SureFollow accepts a screenshot that you explicitly select or share, and runs OCR and follow-up extraction on the device using Apple Vision. SureFollow does not send screenshots or recognized text to OpenAI, Google, Anthropic, SureOS Cloud, or any other third-party AI service. The screenshot and recognized text remain on the device and the temporary shared inbox is removed after processing.</p>',
+  ja: '<h2>SureFollow</h2><p>SureFollowはユーザーが明示的に選択または共有したスクリーンショットを受け取り、Apple Visionを使って端末上でOCRとフォロー内容の抽出を行います。スクリーンショットや認識テキストをOpenAI、Google、Anthropic、SureOS Cloud、その他の第三者AIサービスへ送信しません。処理後、一時共有受信箱を削除します。</p>',
+  ko: '<h2>SureFollow</h2><p>SureFollow는 사용자가 명시적으로 선택하거나 공유한 스크린샷을 받아 Apple Vision으로 기기에서 OCR과 후속 조치 추출을 수행합니다. 스크린샷이나 인식 텍스트를 OpenAI, Google, Anthropic, SureOS Cloud 또는 다른 타사 AI 서비스로 보내지 않습니다. 처리 후 임시 공유 보관함을 삭제합니다.</p>',
+  'zh-Hans': '<h2>SureFollow</h2><p>SureFollow 接收你明确选择或分享的截图，并使用 Apple Vision 在本机完成 OCR 和跟进提取。SureFollow 不会将截图或识别文字发送给 OpenAI、Google、Anthropic、SureOS Cloud 或任何其他第三方 AI 服务。处理完成后，应用会删除共享临时收件箱。</p>',
+  'zh-Hant': '<h2>SureFollow</h2><p>SureFollow 接收你明確選擇或分享的截圖，並使用 Apple Vision 在裝置上完成 OCR 與跟進擷取。SureFollow 不會將截圖或辨識文字傳送給 OpenAI、Google、Anthropic、SureOS Cloud 或任何其他第三方 AI 服務。處理完成後，應用程式會刪除共享暫存收件匣。</p>',
+};
+
 function localeFrom(request: FastifyRequest): Locale {
   const query = request.query as { lang?: string };
   const requested = query?.lang;
@@ -63,7 +71,8 @@ function languagePicker(path: string, current: Locale) {
 }
 
 function page(title: string, body: string, locale: Locale, path: string) {
-  return `<!doctype html><html lang="${locale}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} · SureOS</title><style>${baseStyle}</style></head><body>${navigation(locale)}${body}${languagePicker(path, locale)}<p class="muted">${updated[locale]} · <a href="mailto:shuoinjp@gmail.com">shuoinjp@gmail.com</a></p></body></html>`;
+  const localizedBody = path === '/privacy' ? `${body}${sureFollowPrivacy[locale]}` : body;
+  return `<!doctype html><html lang="${locale}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} · SureOS</title><style>${baseStyle}</style></head><body>${navigation(locale)}${localizedBody}${languagePicker(path, locale)}<p class="muted">${updated[locale]} · <a href="mailto:shuoinjp@gmail.com">shuoinjp@gmail.com</a></p></body></html>`;
 }
 
 const content: Record<Locale, Record<PageKey, string>> = {
